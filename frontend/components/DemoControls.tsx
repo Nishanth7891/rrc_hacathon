@@ -19,14 +19,20 @@ export default function DemoControls({ onReset }: DemoControlsProps) {
   const getBackendUrl = () => {
     if (typeof window === 'undefined') return 'http://localhost:8000'
     const host = window.location.hostname || 'localhost'
-    return process.env.NEXT_PUBLIC_BACKEND_URL || `http://${host}:8000`
+    return process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_BACKEND_URL || `http://${host}:8000`
   }
 
   // Auto-detect public call URL
   useEffect(() => {
     if (typeof window !== 'undefined') {
+      // Use env var if set (tunnel URL), else fallback to current host
+      const envCallUrl = process.env.NEXT_PUBLIC_CALL_URL
+      if (envCallUrl) {
+        setCallUrl(envCallUrl)
+        return
+      }
       const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-      const defaultHost = isLocal ? '10.13.15.167:3000' : window.location.host
+      const defaultHost = isLocal ? window.location.hostname + ':3000' : window.location.host
       const url = `${window.location.protocol}//${defaultHost}/call`
       setCallUrl(url)
     }

@@ -39,4 +39,17 @@ node_modules/
 .next/
 out/
 
+# Secrets — never commit these
+frontend/.env.local
+backend/.env
+*.env.local
+
+# Generated PDFs
+backend/pdfs/
+
+# Agent / AI workspace
+.agents/
+graphify-out/
+.specify/
+
 *.tsbuildinfo

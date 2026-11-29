@@ -51,7 +51,13 @@ app = FastAPI(
 # CORS — allow dashboard origin
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[str(settings.FRONTEND_URL), "http://localhost:3000"],
+    allow_origins=[
+        str(settings.FRONTEND_URL),
+        "http://localhost:3000",
+        "https://antique-occurring-started-distribution.trycloudflare.com",
+        # Allow any trycloudflare.com origin for demo tunnels
+    ],
+    allow_origin_regex=r"https://.*\.trycloudflare\.com",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

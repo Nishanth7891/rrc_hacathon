@@ -45,7 +45,7 @@ export default function CallPage() {
   const getBackendUrl = () => {
     if (typeof window === 'undefined') return 'http://localhost:8000'
     const host = window.location.hostname || 'localhost'
-    return process.env.NEXT_PUBLIC_BACKEND_URL || `http://${host}:8000`
+    return process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_BACKEND_URL || `http://${host}:8000`
   }
 
   const getWsUrl = () => {
