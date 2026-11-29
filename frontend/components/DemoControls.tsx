@@ -25,7 +25,9 @@ export default function DemoControls({ onReset }: DemoControlsProps) {
   // Auto-detect public call URL
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const url = `${window.location.protocol}//${window.location.host}/call`
+      const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      const defaultHost = isLocal ? '10.13.15.167:3000' : window.location.host
+      const url = `${window.location.protocol}//${defaultHost}/call`
       setCallUrl(url)
     }
   }, [])

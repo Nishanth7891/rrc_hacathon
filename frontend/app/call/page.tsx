@@ -296,10 +296,26 @@ export default function CallPage() {
     setCallState('waiting')
   }
 
-  // Audio Recording (Hold to Talk)
+  // Audio Recording (Tap to Talk / Hold to Talk)
+  const toggleRecording = () => {
+    if (isRecording) {
+      stopRecording()
+    } else {
+      startRecording()
+    }
+  }
+
   const startRecording = async () => {
     setMicError(null)
     try {
+      if (typeof window !== 'undefined' && !window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+        setMicError("🔒 Mobile browsers require HTTPS for microphone access. Run 'scripts\\start_tunnel.bat' or tap the quick chips below.")
+        return
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setMicError("🔒 Microphone API unavailable over insecure HTTP. Open via HTTPS tunnel (scripts\\start_tunnel.bat) or use quick chips below.")
+        return
+      }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       audioChunksRef.current = []
 
@@ -335,7 +351,11 @@ export default function CallPage() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       console.warn('Microphone access denied:', msg)
-      setMicError('Microphone blocked. Please grant mic permission in browser or use the text box below.')
+      if (msg.includes('Permission denied') || msg.includes('NotAllowedError')) {
+        setMicError('Microphone blocked by browser. Allow mic permission in browser site settings, or use quick chips below.')
+      } else {
+        setMicError("🔒 Mobile browsers require HTTPS for microphone access. Run 'scripts\\start_tunnel.bat' or use quick chips below.")
+      }
     }
   }
 
@@ -387,6 +407,50 @@ export default function CallPage() {
       }
     } catch (err) {
       console.error('Audio turn error:', err)
+      setIsProcessing(false)
+    }
+  }
+
+  // Send quick chip reply
+  const sendQuickReply = async (text: string) => {
+    if (isProcessing) return
+    setSubtitles((prev) => [
+      ...prev,
+      {
+        speaker: 'farmer',
+        text: text,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    ])
+
+    setIsProcessing(true)
+    try {
+      const res = await fetch(`${getBackendUrl()}/api/call/turn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionId || 'demo',
+          text: text,
+          language: language,
+        }),
+      })
+      const data = await res.json()
+      setIsProcessing(false)
+
+      if (data.text) {
+        setSubtitles((prev) => [
+          ...prev,
+          {
+            speaker: 'agent',
+            text: data.text,
+            english: data.english_subtitle,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ])
+        playSpeech(data.audio_base64, data.text, language)
+      }
+    } catch (err) {
+      console.error('Turn error:', err)
       setIsProcessing(false)
     }
   }
@@ -651,8 +715,9 @@ export default function CallPage() {
                 </svg>
               </button>
 
-              {/* Central Hold to Talk Mic Button */}
+              {/* Central Hold to Talk / Tap to Talk Mic Button */}
               <button
+                onClick={toggleRecording}
                 onMouseDown={startRecording}
                 onMouseUp={stopRecording}
                 onTouchStart={startRecording}
@@ -660,7 +725,7 @@ export default function CallPage() {
                 disabled={isProcessing}
                 className={`w-20 h-20 rounded-full flex flex-col items-center justify-center transition-all shadow-xl active:scale-95 select-none ${
                   isRecording
-                    ? 'bg-rose-600 ring-8 ring-rose-500/30 scale-105'
+                    ? 'bg-rose-600 ring-8 ring-rose-500/30 scale-105 animate-pulse'
                     : isProcessing
                     ? 'bg-slate-700 opacity-60 cursor-not-allowed'
                     : isSpeaking
@@ -672,7 +737,7 @@ export default function CallPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 02-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
                 </svg>
                 <span className="text-[10px] text-white font-semibold mt-0.5">
-                  {isRecording ? 'Listening...' : isProcessing ? 'Thinking...' : isSpeaking ? 'Speaking...' : 'Hold to Talk'}
+                  {isRecording ? 'Tap to Stop' : isProcessing ? 'Thinking...' : isSpeaking ? 'Speaking...' : 'Tap to Talk'}
                 </span>
               </button>
 
@@ -684,6 +749,25 @@ export default function CallPage() {
                   </svg>
                 )}
               </div>
+            </div>
+
+            {/* Quick Reply Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-[11px]">
+              {(language === 'hi'
+                ? ['हाँ, सहमत हूँ', 'मेरा नाम राहुल है', 'लासलगांव', '15 क्विंटल प्याज भाव', 'पीएम किसान योजना']
+                : language === 'mr'
+                ? ['होय, सहमत आहे', 'माझे नाव राहुल आहे', 'लासलगाव', '15 क्विंटल कांदा भाव', 'पीएम किसान योजना']
+                : ['Yes, I agree', 'My name is Rahul', 'Lasalgaon', '15 quintal onion price', 'PM Kisan scheme']
+              ).map((chip) => (
+                <button
+                  key={chip}
+                  onClick={() => sendQuickReply(chip)}
+                  disabled={isProcessing}
+                  className="whitespace-nowrap px-2.5 py-1 bg-slate-900 hover:bg-emerald-950 border border-slate-700 hover:border-emerald-500 rounded-lg text-slate-300 hover:text-emerald-300 transition text-[11px] shrink-0 active:scale-95"
+                >
+                  {chip}
+                </button>
+              ))}
             </div>
 
             {/* Fallback Text Input */}
