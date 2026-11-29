@@ -57,7 +57,7 @@ export default function ToolTimeline({ events }: { events: WSEvent[] }) {
               <span className="text-slate-300">source:</span> {c.source}
               {c.as_of && <span className="ml-2"><span className="text-slate-300">as_of:</span> {c.as_of}</span>}
             </div>
-            {c.result && (
+            {Boolean(c.result) && (
               <details className="mt-1">
                 <summary className="text-[10px] text-slate-400 cursor-pointer hover:text-slate-200">result</summary>
                 <pre className="text-[10px] text-green-300 mt-1 overflow-x-auto max-h-24 bg-slate-900 rounded p-1">
