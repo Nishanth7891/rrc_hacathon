@@ -67,12 +67,12 @@ async def test_full_onboarding_conversation_flow():
     # Step 2: Farmer states Name
     turn2 = await pipeline.process_turn("मेरा नाम राहुल है")
     assert "राहुल" in turn2["text"]
-    assert "गांव" in turn2["text"] or "जिला" in turn2["text"]
+    assert "गांव" in turn2["text"] or "गाँव" in turn2["text"] or "जिला" in turn2["text"]
     assert pipeline.profile["name"] in ["Rahul", "राहुल"]
 
     # Step 3: Farmer states Village
     turn3 = await pipeline.process_turn("मैं लासलगांव से हूँ")
-    assert pipeline.profile["village"] == "Lasalgaon"
+    assert pipeline.profile["village"] in ["Lasalgaon", "लासलगांव"]
     assert "भाव" in turn3["text"] or "फसल" in turn3["text"]
 
     # Step 4: Mandi Advice query

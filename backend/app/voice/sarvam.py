@@ -126,7 +126,7 @@ async def _sarvam_tts(text: str, lang_code: str, api_key: str) -> bytes:
                 "speaker": "meera",
                 "model": "bulbul:v1",
                 "enable_preprocessing": True,
-                "speech_sample_rate": 8000,  # 8kHz for telephony
+                "speech_sample_rate": 22050,  # 22kHz for better quality
             },
         )
         resp.raise_for_status()

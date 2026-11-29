@@ -54,8 +54,6 @@ app.add_middleware(
     allow_origins=[
         str(settings.FRONTEND_URL),
         "http://localhost:3000",
-        "https://antique-occurring-started-distribution.trycloudflare.com",
-        # Allow any trycloudflare.com origin for demo tunnels
     ],
     allow_origin_regex=r"https://.*\.trycloudflare\.com",
     allow_credentials=True,

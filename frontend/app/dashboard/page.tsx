@@ -1,5 +1,6 @@
 'use client'
 
+import { useState, useEffect } from 'react'
 import { useWebSocket } from '@/lib/websocket'
 import TranscriptPanel from '@/components/TranscriptPanel'
 import ToolTimeline from '@/components/ToolTimeline'
@@ -10,7 +11,34 @@ import DemoControls from '@/components/DemoControls'
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL ?? 'ws://localhost:8000/ws/dashboard'
 
 export default function DashboardPage() {
-  const { connected, transcriptEvents, toolEvents, memoryEvents, impactEvents } = useWebSocket(WS_URL)
+  const { events, connected, transcriptEvents, toolEvents, memoryEvents, impactEvents } = useWebSocket(WS_URL)
+  const [phase, setPhase] = useState<'discover' | 'analyze' | 'qa'>('discover')
+  const [isThinking, setIsThinking] = useState(false)
+
+  // Listen to phase_updated, filler_phrase, and transcript updates
+  useEffect(() => {
+    if (!events.length) return
+    const lastEvent = events[events.length - 1]
+    if (lastEvent.event === 'phase_updated') {
+      const p = (lastEvent.data.phase as 'discover' | 'analyze' | 'qa') || 'discover'
+      setPhase(p)
+    } else if (lastEvent.event === 'filler_phrase') {
+      setIsThinking(true)
+    } else if (lastEvent.event === 'transcript_update') {
+      if (lastEvent.data.speaker === 'agent') {
+        setIsThinking(false)
+      }
+    } else if (lastEvent.event === 'demo_reset') {
+      setPhase('discover')
+      setIsThinking(false)
+    }
+  }, [events])
+
+  const phaseConfig = {
+    discover: { label: '🔍 Phase 1: Discover', color: 'border-blue-500/50 bg-blue-500/10 text-blue-300' },
+    analyze: { label: '📊 Phase 2: Analyze', color: 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300' },
+    qa: { label: '💬 Phase 3: Q&A', color: 'border-purple-500/50 bg-purple-500/10 text-purple-300' },
+  }[phase] || { label: '🔍 Phase 1: Discover', color: 'border-blue-500/50 bg-blue-500/10 text-blue-300' }
 
   return (
     <div className="min-h-screen bg-[#0f172a] text-slate-100 p-4 flex flex-col justify-between">
@@ -24,6 +52,15 @@ export default function DashboardPage() {
               <span className="bg-amber-500/20 text-amber-400 border border-amber-500/40 text-[11px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
                 Demo Mode Active (Free Tier)
               </span>
+              <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${phaseConfig.color}`}>
+                {phaseConfig.label}
+              </span>
+              {isThinking && (
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border border-amber-500/50 bg-amber-500/20 text-amber-300 animate-pulse">
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                  Agent Thinking...
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400">Glass-box observability: tool timeline, live memory extraction, and verified farmer impact</p>
           </div>

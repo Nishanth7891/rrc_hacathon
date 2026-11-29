@@ -57,8 +57,13 @@ export default function ToolTimeline({ events }: { events: WSEvent[] }) {
               <span className="text-slate-300">source:</span> {c.source}
               {c.as_of && <span className="ml-2"><span className="text-slate-300">as_of:</span> {c.as_of}</span>}
             </div>
+            {Boolean(c.params && Object.keys(c.params).length > 0) && (
+              <div className="text-[10px] text-amber-300/90 font-mono mt-0.5 bg-slate-950/60 px-1.5 py-0.5 rounded">
+                args: {JSON.stringify(c.params)}
+              </div>
+            )}
             {Boolean(c.result) && (
-              <details className="mt-1">
+              <details className="mt-1" open>
                 <summary className="text-[10px] text-slate-400 cursor-pointer hover:text-slate-200">result</summary>
                 <pre className="text-[10px] text-green-300 mt-1 overflow-x-auto max-h-24 bg-slate-900 rounded p-1">
                   {JSON.stringify(c.result, null, 2)}

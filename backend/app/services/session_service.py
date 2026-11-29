@@ -62,6 +62,9 @@ def create_demo_session(session_id: Optional[str] = None, language: str = "hi") 
         "episodes": [],
         "transcripts": [],
         "alerts": [],
+        "history": [],        # last N conversation turns for LLM context
+        "alert_context": None, # proactive alert payload if incoming call was an alert
+        "phase": "discover",  # discover | analyze | qa
     }
     _DEMO_SESSIONS[session_id] = session
     _ACTIVE_JUDGE_SESSION_ID = session_id

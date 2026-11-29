@@ -1,0 +1,23 @@
+{
+  "source": "cached sample",
+  "note": "Demo fallback prices. Real data comes from Agmarknet/data.gov.in",
+  "as_of": "2026-11-28",
+  "prices": [
+    {"commodity": "onion", "mandi": "Lasalgaon", "state": "Maharashtra", "modal_price": 1850, "min_price": 1600, "max_price": 2100, "lat": 20.14, "lng": 74.22},
+    {"commodity": "onion", "mandi": "Nashik", "state": "Maharashtra", "modal_price": 1780, "min_price": 1500, "max_price": 2050, "lat": 19.99, "lng": 73.78},
+    {"commodity": "onion", "mandi": "Hubballi", "state": "Karnataka", "modal_price": 1920, "min_price": 1700, "max_price": 2200, "lat": 15.36, "lng": 75.12},
+    {"commodity": "onion", "mandi": "Pune", "state": "Maharashtra", "modal_price": 1750, "min_price": 1500, "max_price": 1980, "lat": 18.52, "lng": 73.86},
+    {"commodity": "wheat", "mandi": "Lasalgaon", "state": "Maharashtra", "modal_price": 2200, "min_price": 2100, "max_price": 2350, "lat": 20.14, "lng": 74.22},
+    {"commodity": "wheat", "mandi": "Nashik", "state": "Maharashtra", "modal_price": 2180, "min_price": 2050, "max_price": 2300, "lat": 19.99, "lng": 73.78},
+    {"commodity": "wheat", "mandi": "Hubballi", "state": "Karnataka", "modal_price": 2250, "min_price": 2100, "max_price": 2400, "lat": 15.36, "lng": 75.12},
+    {"commodity": "wheat", "mandi": "Pune", "state": "Maharashtra", "modal_price": 2160, "min_price": 2000, "max_price": 2280, "lat": 18.52, "lng": 73.86},
+    {"commodity": "cotton", "mandi": "Hubballi", "state": "Karnataka", "modal_price": 6200, "min_price": 5900, "max_price": 6500, "lat": 15.36, "lng": 75.12},
+    {"commodity": "cotton", "mandi": "Nashik", "state": "Maharashtra", "modal_price": 6050, "min_price": 5800, "max_price": 6300, "lat": 19.99, "lng": 73.78},
+    {"commodity": "cotton", "mandi": "Lasalgaon", "state": "Maharashtra", "modal_price": 6100, "min_price": 5850, "max_price": 6400, "lat": 20.14, "lng": 74.22},
+    {"commodity": "cotton", "mandi": "Pune", "state": "Maharashtra", "modal_price": 5980, "min_price": 5700, "max_price": 6250, "lat": 18.52, "lng": 73.86},
+    {"commodity": "tomato", "mandi": "Pune", "state": "Maharashtra", "modal_price": 1200, "min_price": 900, "max_price": 1500, "lat": 18.52, "lng": 73.86},
+    {"commodity": "tomato", "mandi": "Nashik", "state": "Maharashtra", "modal_price": 1150, "min_price": 850, "max_price": 1400, "lat": 19.99, "lng": 73.78},
+    {"commodity": "tomato", "mandi": "Lasalgaon", "state": "Maharashtra", "modal_price": 1100, "min_price": 800, "max_price": 1350, "lat": 20.14, "lng": 74.22},
+    {"commodity": "tomato", "mandi": "Hubballi", "state": "Karnataka", "modal_price": 1300, "min_price": 1000, "max_price": 1600, "lat": 15.36, "lng": 75.12}
+  ]
+}

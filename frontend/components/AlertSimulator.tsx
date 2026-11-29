@@ -15,12 +15,12 @@ export default function AlertSimulator() {
     setStatus('loading')
     setMsg('')
     try {
-      const res = await fetch(`${API_URL}/alert/simulate`, {
+      const res = await fetch(`${API_URL}/api/call/simulate-alert`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          farmer_phone: phone,
-          commodity,
+          alert_type: 'price_jump',
+          crop: commodity,
           price_jump_pct: jumpPct,
         }),
       })

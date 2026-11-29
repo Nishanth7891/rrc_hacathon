@@ -117,19 +117,32 @@ async def process_audio_turn_endpoint(
         raise HTTPException(status_code=400, detail="Empty audio payload")
 
     mime_type = file.content_type or "audio/webm"
-    logger.info("Received audio turn: %d bytes, mime=%s, lang=%s", len(audio_bytes), mime_type, language)
+    logger.info(
+        "Audio turn received: %d bytes, mime=%s, filename=%s, session=%s, lang=%s",
+        len(audio_bytes), mime_type, file.filename, session_id, language,
+    )
 
     # Transcribe via Sarvam AI
-    transcript_text = await sarvam.transcribe(audio_bytes, language=language, mime_type=mime_type)
-    logger.info("Transcribed audio to text: '%s'", transcript_text)
+    try:
+        transcript_text = await sarvam.transcribe(audio_bytes, language=language, mime_type=mime_type)
+        logger.info("STT result: '%s' (session=%s)", transcript_text, session_id)
+    except Exception as stt_exc:
+        logger.error("STT failed for session=%s mime=%s bytes=%d: %s", session_id, mime_type, len(audio_bytes), stt_exc, exc_info=True)
+        pipeline = KisanVoicePipeline(session_id, language)
+        err_msg = (
+            "माफ़ कीजिए, आवाज़ पहचानने में तकनीकी समस्या आई। कृपया फिर से बोलें।"
+            if language == "hi"
+            else "Sorry, speech recognition had a technical error. Please try again or type below."
+        )
+        return await pipeline._respond(err_msg)
 
     pipeline = KisanVoicePipeline(session_id, language)
     if not transcript_text.strip():
-        # Fallback if audio was unintelligible
+        # STT returned empty — silence or unintelligible audio
         msg = (
-            "माफ़ कीजिए, आवाज़ स्पष्ट नहीं थी। कृपया दोबारा बोलें या नीचे लिखकर बताएं।"
+            "माफ़ कीजिए, आवाज़ सुनाई नहीं दी। कृपया थोड़ा ऊँचा बोलें।"
             if language == "hi"
-            else "Sorry, could not hear clearly. Please speak again or type below."
+            else "Sorry, couldn't hear audio. Please speak louder or use the text box."
         )
         return await pipeline._respond(msg)
 
@@ -182,21 +195,61 @@ async def simulate_alert_endpoint(req: SimulateAlertRequest) -> dict[str, Any]:
     name = (session["profile"].get("name") if session else None) or "Kisan"
     lang = (session.get("language") if session else "hi") or "hi"
 
+    from app.tools.mandi import mandi_advice
+
     if req.alert_type == "price_jump":
         pct = req.price_jump_pct or 18.0
-        new_price = int(1850 * (1 + pct / 100))
-        if lang == "hi":
-            alert_msg = f"राम राम {name} जी! {village} मंडी में {crop} का भाव {int(pct)}% बढ़कर ₹{new_price} हो गया है। आज बेचने का सही समय है!"
+        # Call mandi_advice to get actual baseline modal price
+        mandi_res = await mandi_advice(crop, 1.0, farmer_id=session["phone"] if session else "+9199000001")
+        if mandi_res.ok and mandi_res.data and mandi_res.data.get("mandis"):
+            base_price = float(mandi_res.data["mandis"][0].get("modal_price", 1850))
+            best_mandi = mandi_res.data.get("best_mandi", village)
         else:
-            alert_msg = f"Greetings {name}! {crop.capitalize()} prices at {village} surged by {int(pct)}% to ₹{new_price}/quintal. Recommended to sell today!"
+            base_price = 1850.0
+            best_mandi = village
+
+        new_price = int(base_price * (1 + pct / 100))
+        if lang == "hi":
+            alert_msg = f"राम राम {name} जी! {best_mandi} मंडी में {crop} का भाव {int(pct)}% बढ़कर ₹{new_price} प्रति क्विंटल हो गया है। आज बेचने का सही समय है!"
+        elif lang == "mr":
+            alert_msg = f"राम राम {name} जी! {best_mandi} बाजारपेठेत {crop} चा भाव {int(pct)}% वाढून ₹{new_price} झाला आहे. आज विक्रीची योग्य वेळ आहे!"
+        else:
+            alert_msg = f"Greetings {name}! {crop.capitalize()} prices at {best_mandi} surged by {int(pct)}% to ₹{new_price}/quintal. Recommended to sell today!"
         reason = "price_jump"
+
+        # Record alert context on session
+        if session:
+            session["alert_context"] = {
+                "type": "price_jump",
+                "message": alert_msg,
+                "crop": crop,
+                "village": best_mandi,
+                "price": new_price,
+                "pct_change": pct,
+            }
+            if "history" not in session:
+                session["history"] = []
+            session["history"].append({"role": "assistant", "content": alert_msg})
     else:
         # Rain alert
         if lang == "hi":
             alert_msg = f"सावधान {name} जी! {village} क्षेत्र में अगले 36 घंटों में भारी बारिश की चेतावनी है। अपनी कटी हुई फसल सुरक्षित रखें।"
+        elif lang == "mr":
+            alert_msg = f"सावधान {name} जी! {village} भागात पुढील 36 तासांत मुसळधार पावसाचा इशारा आहे. कापणी केलेले पीक सुरक्षित ठेवा."
         else:
             alert_msg = f"Alert {name}! Heavy rainfall forecast in {village} area over next 36 hours. Keep harvested crops covered."
         reason = "rain_alert"
+
+        if session:
+            session["alert_context"] = {
+                "type": "rain_alert",
+                "message": alert_msg,
+                "crop": crop,
+                "village": village,
+            }
+            if "history" not in session:
+                session["history"] = []
+            session["history"].append({"role": "assistant", "content": alert_msg})
 
     pipeline = KisanVoicePipeline(target_id, lang)
     audio_bytes = await pipeline._synthesize(alert_msg)
