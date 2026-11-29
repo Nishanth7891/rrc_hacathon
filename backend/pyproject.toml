@@ -1,0 +1,14 @@
+[project]
+name = "kisan-voice-backend"
+version = "1.0.0"
+description = "Voice-First Vernacular Agri Agent Backend"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
