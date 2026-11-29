@@ -17,7 +17,7 @@
 | Voice orchestration | Pipecat | 0.0.47+ |
 | STT/TTS | Sarvam AI | REST API v1 |
 | STT fallback | Bhashini | REST API |
-| LLM | Anthropic Claude | claude-3-5-haiku (extraction + phrasing only) |
+| LLM | Groq | llama-3.3-70b-versatile (extraction + phrasing only) |
 | Telephony | Exotel / Plivo | Webhook-based missed-call callback |
 | Database | Supabase Postgres | supabase-py 2.x async client |
 | PDF generation | reportlab | 4.x |
@@ -353,7 +353,7 @@ SUPABASE_KEY=
 SARVAM_API_KEY=
 
 # Claude LLM
-ANTHROPIC_API_KEY=
+GROQ_API_KEY=
 
 # Telephony
 EXOTEL_SID=

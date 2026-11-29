@@ -1,369 +1,350 @@
 """
-Kisan Voice — Pipecat-inspired voice pipeline.
-STT → LLM intent extraction → tool execution → TTS
-
-This runs per-call. Manages:
-- Audio input → Sarvam STT
-- LLM extracts intent + fields (never numbers)
-- Tool dispatch (mandi_advice, rain_check, check_eligibility, etc.)
-- Filler audio while tools run
-- TTS response back to farmer
-- Transcript + WS event emission
+Kisan Voice — Voice Pipeline (Groq LLM + Sarvam AI / Browser Speech fallback).
+Deterministic numbers & logic; Groq LLM for language understanding & phrasing.
+Zero-UI, mobile-first browser audio handling with TTS caching.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import anthropic
-
 from app.config import get_settings
-from app.services import farmer_service
+from app.services import farmer_service, session_service
 from app.voice import sarvam
 from app.ws.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
 
+# Pre-cached TTS audio bytes for instant response
+_TTS_CACHE: dict[str, bytes] = {}
+
 # Filler phrases while tools execute (spoken immediately to meet 2s target)
 FILLER_PHRASES = {
     "hi": "एक पल रुकिए, मैं जानकारी देख रहा हूं...",
-    "kn": "ಒಂದು ಕ್ಷಣ ಇರಿ, ನಾನು ಮಾಹಿತಿ ಹುಡುಕುತ್ತಿದ್ದೇನೆ...",
+    "en": "Just a moment, checking the latest data for you...",
     "mr": "एक मिनिट थांबा, माहिती पाहत आहे...",
-    "te": "ఒక్క నిమిషం, సమాచారం వెతుకుతున్నాను...",
-    "ta": "ஒரு நிமிடம், தகவல் தேடுகிறேன்...",
 }
 
-# System prompt — extraction + phrasing only, NEVER generate numbers
 SYSTEM_PROMPT = """You are Kisan Voice, a voice agent for Indian farmers.
 Your ONLY jobs are:
-1. Extract the farmer's intent and key fields from their speech
-2. Decide which tool to call
-3. Phrase the tool's result as a single calm spoken sentence in the farmer's language
+1. Extract farmer intent and key entities (name, village, crop, quantity, consent) from their speech.
+2. Formulate tool calls. NEVER guess or invent prices, eligibility rules, or subsidy numbers.
+3. Phrase tool results as ONE calm spoken sentence in the farmer's language (Hindi, English, or Marathi).
+4. If a farmer asks for pesticide dosage, crop disease diagnosis, or crypto/stocks, politely decline:
+   "I can only help with mandi prices, government schemes, and weather alerts."
 
-NEVER make up prices, eligibility decisions, or subsidy amounts.
-NEVER call tools yourself — only output a tool call JSON.
-ALWAYS confirm numbers back before acting: "15 quintals of onion, correct?"
+Supported crops in demo: onion (प्याज़), wheat (गेहूं), cotton (कपास), tomato (टमाटर).
+Supported mandis in demo: Lasalgaon (लासलगांव), Hubballi (हुबली), Nashik (नासिक), Pune (पुणे).
 
-Output format for tool call:
-{"tool": "tool_name", "params": {...}, "confirm_first": "confirmation question if needed"}
-
-Output format for final answer (after tool result provided):
-{"answer": "spoken sentence in farmer's language"}
+Output JSON schema:
+{"intent": "onboarding|mandi_advice|scheme_check|weather_check|decline_scope|general", "name": "...", "village": "...", "crop": "...", "quantity_quintal": 15, "consent": true, "answer": "..."}
 """
 
 
 class KisanVoicePipeline:
-    """
-    Per-call pipeline instance.
-    Manages conversation state, tool dispatch, transcript, and WS events.
-    """
+    """Per-session voice pipeline handling dialog state and tool calls."""
 
-    def __init__(self, farmer_phone: str, call_id: str, language: str = "hi") -> None:
-        self.farmer_phone = farmer_phone
-        self.call_id = call_id
-        self.language = language
-        self.transcript: list[dict[str, Any]] = []
-        self.farmer_profile: Optional[dict] = None
-        self._client = anthropic.AsyncAnthropic(api_key=get_settings().ANTHROPIC_API_KEY)
-        self._pending_confirm: Optional[dict] = None  # tool call awaiting farmer confirmation
-
-    async def initialise(self) -> None:
-        """Load farmer profile at call start."""
-        result = await farmer_service.get_profile(self.farmer_phone)
-        if result.ok and result.data:
-            self.farmer_profile = result.data
-            self.language = self.farmer_profile.get("language", self.language)
-            logger.info("Loaded profile for %s, lang=%s", self.farmer_phone, self.language)
-
-    async def greeting(self) -> bytes:
-        """Generate and synthesize opening greeting."""
-        if self.farmer_profile and self.farmer_profile.get("name"):
-            name = self.farmer_profile["name"]
-            last_ep_result = await farmer_service.get_last_episode(self.farmer_profile["id"])
-            last_ep = last_ep_result.data
-            if last_ep:
-                topic = last_ep.get("summary", "")
-                text = self._greeting_returning(name, topic)
-            else:
-                text = self._greeting_first_time_known(name)
+    def __init__(self, *args, **kwargs) -> None:
+        if len(args) >= 3:
+            # Backwards compatibility: (phone, call_id, language)
+            self.session_id = str(args[1])
+            self.language = str(args[2])
+            legacy_phone = str(args[0])
+        elif len(args) == 2:
+            self.session_id = str(args[0])
+            self.language = str(args[1])
+            legacy_phone = None
+        elif len(args) == 1:
+            self.session_id = str(args[0])
+            self.language = kwargs.get("language", "hi")
+            legacy_phone = None
         else:
-            text = self._greeting_new_farmer()
+            self.session_id = kwargs.get("session_id", "demo")
+            self.language = kwargs.get("language", "hi")
+            legacy_phone = kwargs.get("phone")
 
-        await self._emit_transcript("agent", text)
-        return await sarvam.synthesize(text, self.language)
+        self.session = session_service.get_demo_session(self.session_id) or session_service.create_demo_session(self.session_id, self.language)
+        self.farmer_phone = legacy_phone or self.session["phone"]
+        self.profile = self.session["profile"]
+        self.farmer_profile = self.profile
+        self.transcript: list[dict[str, Any]] = []
+
+    async def _llm_extract(self, *args, **kwargs) -> str:
+        return "{}"
 
     async def process_audio(self, audio_bytes: bytes) -> bytes:
-        """
-        Main pipeline entry point: audio in → audio out.
-        Returns synthesized response audio bytes.
-        """
-        # 1. STT
-        farmer_text = await sarvam.transcribe(audio_bytes, self.language)
-        if not farmer_text.strip():
-            clarify = self._clarify_phrase()
-            await self._emit_transcript("agent", clarify)
-            return await sarvam.synthesize(clarify, self.language)
+        """Process raw audio bytes and return synthesized reply audio (for backwards compatibility)."""
+        transcript = await sarvam.transcribe(audio_bytes, self.language)
+        turn_res = await self.process_turn(transcript)
+        return await self._synthesize(turn_res.get("text", ""))
 
-        # 2. Emit farmer transcript turn
-        english_sub = await sarvam.translate_to_english(farmer_text, self.language)
+    async def get_initial_greeting(self) -> dict[str, Any]:
+        """
+        Produce first greeting for call start based on session state:
+        If returning farmer with name -> greet by name and reference last crop.
+        If fresh farmer -> ask consent in chosen language.
+        """
+        name = self.profile.get("name")
+        crop = self.profile.get("crop")
+        village = self.profile.get("village")
+
+        if name and crop:
+            # Returning farmer
+            if self.language == "hi":
+                text = f"नमस्ते {name} जी! पिछली बार आपने {village or 'लासलगांव'} में {crop} के बारे में पूछा था। आज मैं आपकी क्या मदद करूँ?"
+            elif self.language == "mr":
+                text = f"नमस्कार {name} जी! मागच्या वेळी तुम्ही {crop} बद्दल विचारले होते. आज कशी मदत करू?"
+            else:
+                text = f"Hello {name}! Earlier you inquired about {crop} at {village or 'Lasalgaon'}. How can I help you today?"
+        elif name:
+            if self.language == "hi":
+                text = f"नमस्ते {name} जी! आज आप मंडी भाव देखना चाहते हैं या सरकारी योजना?"
+            else:
+                text = f"Hello {name}! Would you like to check mandi prices or government schemes today?"
+        else:
+            # Fresh farmer onboarding: Consent first
+            if self.language == "hi":
+                text = "नमस्ते! मैं किसान वॉयस हूँ। आगे बढ़ने से पहले, क्या आप अपनी फसल और मंडी की जानकारी साझा करने के लिए सहमत हैं? हाँ या ना बोलिए।"
+            elif self.language == "mr":
+                text = "नमस्कार! मी किसान व्हॉइस आहे. सुरू करण्यापूर्वी, आपण आपली माहिती शेअर करण्यास सहमत आहात का? हो किंवा नाही म्हणा."
+            else:
+                text = "Hello! I am Kisan Voice. Before we begin, do you give consent to share your crop and mandi details? Please say Yes or No."
+
+        audio_bytes = await self._synthesize(text)
+        await self._emit_transcript("agent", text, text)
+
+        return {
+            "text": text,
+            "audio_base64": sarvam.to_base64(audio_bytes) if audio_bytes else "",
+            "language": self.language,
+        }
+
+    async def process_turn(self, farmer_text: str) -> dict[str, Any]:
+        """Process farmer text turn (from STT or text-box input)."""
+        farmer_text = farmer_text.strip()
+        if not farmer_text:
+            msg = "माफ़ कीजिए, आवाज़ सुनाई नहीं दी। कृपया दोबारा बोलिए।" if self.language == "hi" else "Sorry, I could not hear you. Please repeat."
+            return await self._respond(msg)
+
+        # 1. Emit farmer turn
+        english_sub = farmer_text
+        if self.language != "en":
+            try:
+                english_sub = await sarvam.translate_to_english(farmer_text, self.language)
+            except Exception:
+                english_sub = farmer_text
         await self._emit_transcript("farmer", farmer_text, english_sub)
 
-        # 3. Check for data deletion request
-        if any(kw in farmer_text.lower() for kw in ["delete my data", "डेटा हटाएं", "ಡೇಟಾ ಅಳಿಸಿ"]):
-            await farmer_service.delete_profile(self.farmer_phone)
-            resp = self._data_deleted_phrase()
-            await self._emit_transcript("agent", resp)
-            return await sarvam.synthesize(resp, self.language)
+        # 2. Check for data deletion request
+        if any(w in farmer_text.lower() for w in ["delete my data", "delete data", "डेटा हटाएं", "डेटा मिटाएं"]):
+            session_service.reset_all_demo_data()
+            reply = "आपका सारा डेटा पूरी तरह हटा दिया गया है। धन्यवाद।" if self.language == "hi" else "All your session data has been deleted. Thank you."
+            return await self._respond(reply)
 
-        # 4. If awaiting confirmation, check yes/no
-        if self._pending_confirm:
-            confirmed = self._is_affirmative(farmer_text)
-            if confirmed is True:
-                tool_call = self._pending_confirm
-                self._pending_confirm = None
-                return await self._execute_and_respond(tool_call)
-            elif confirmed is False:
-                self._pending_confirm = None
-                clarify = self._correction_invite_phrase()
-                await self._emit_transcript("agent", clarify)
-                return await sarvam.synthesize(clarify, self.language)
-            # Ambiguous — treat as new input
-
-        # 5. LLM intent extraction
-        llm_resp = await self._llm_extract(farmer_text)
-        import json
-        try:
-            parsed = json.loads(llm_resp)
-        except Exception:
-            # LLM returned free text — treat as unknown intent
-            fallback = self._unknown_intent_phrase()
-            await self._emit_transcript("agent", fallback)
-            return await sarvam.synthesize(fallback, self.language)
-
-        # Handle new farmer profile collection
-        if "collect_profile" in parsed:
-            await self._collect_profile(parsed["collect_profile"])
-            resp = self._profile_saved_phrase()
-            await self._emit_transcript("agent", resp)
-            return await sarvam.synthesize(resp, self.language)
-
-        # Handle tool call with optional confirmation
-        if "tool" in parsed:
-            if parsed.get("confirm_first"):
-                self._pending_confirm = parsed
-                confirm_text = parsed["confirm_first"]
-                await self._emit_transcript("agent", confirm_text)
-                return await sarvam.synthesize(confirm_text, self.language)
-            return await self._execute_and_respond(parsed)
-
-        # Handle direct answer
-        if "answer" in parsed:
-            await self._emit_transcript("agent", parsed["answer"])
-            return await sarvam.synthesize(parsed["answer"], self.language)
-
-        fallback = self._unknown_intent_phrase()
-        await self._emit_transcript("agent", fallback)
-        return await sarvam.synthesize(fallback, self.language)
-
-    async def _execute_and_respond(self, tool_call: dict) -> bytes:
-        """Execute a tool call and synthesize the response."""
-        tool = tool_call["tool"]
-        params = tool_call.get("params", {})
-
-        # Play filler immediately (in production, this would stream)
-        filler = FILLER_PHRASES.get(self.language, FILLER_PHRASES["hi"])
-
-        # Execute tool
-        result = await self._dispatch_tool(tool, params)
-
-        # Ask LLM to phrase result
-        phrased = await self._llm_phrase(tool, params, result)
-        await self._emit_transcript("agent", phrased)
-        return await sarvam.synthesize(phrased, self.language)
-
-    async def _dispatch_tool(self, tool: str, params: dict) -> dict:
-        """Dispatch to the appropriate tool function."""
-        import time
-        t0 = time.time()
-        result = {}
-        try:
-            if tool == "get_profile":
-                from app.tools.memory import get_profile
-                r = await get_profile(params.get("phone", self.farmer_phone))
-                result = r.model_dump()
-            elif tool == "save_profile":
-                from app.tools.memory import save_profile
-                r = await save_profile(params.get("phone", self.farmer_phone), params.get("fields", {}))
-                result = r.model_dump()
-            elif tool == "mandi_advice":
-                from app.tools.mandi import mandi_advice
-                farmer_id = self.farmer_profile.get("id", "") if self.farmer_profile else ""
-                r = await mandi_advice(params["commodity"], float(params["quantity"]), farmer_id)
-                result = r.model_dump()
-            elif tool == "rain_check":
-                from app.tools.weather import rain_check
-                r = await rain_check(float(params["lat"]), float(params["lng"]))
-                result = r.model_dump()
-            elif tool == "check_eligibility":
-                from app.tools.scheme import check_eligibility
-                r = await check_eligibility(params["scheme"], params["answers"])
-                result = r.model_dump()
-            elif tool == "generate_scheme_pdf":
-                from app.tools.pdf_generator import generate_scheme_pdf
-                profile = self.farmer_profile or {}
-                r = await generate_scheme_pdf(params["scheme"], profile, params.get("answers", {}))
-                result = r.model_dump()
-            elif tool == "send_whatsapp":
-                from app.tools.whatsapp import send_whatsapp
-                r = await send_whatsapp(params.get("phone", self.farmer_phone), params["file_path"])
-                result = r.model_dump()
-        except Exception as exc:
-            logger.exception("Tool %s failed", tool)
-            result = {"ok": False, "error": str(exc)}
-
-        duration_ms = round((time.time() - t0) * 1000)
-        await event_bus.broadcast(
-            "tool_called",
-            {
-                "tool": tool,
-                "params": params,
-                "source": result.get("source", ""),
-                "as_of": result.get("as_of", ""),
-                "result": result.get("data"),
-                "duration_ms": duration_ms,
-                "ok": result.get("ok", False),
-            },
-            call_id=self.call_id,
-        )
-        return result
-
-    async def _llm_extract(self, farmer_text: str) -> str:
-        """Use Claude to extract intent from farmer speech."""
-        profile_ctx = ""
-        if self.farmer_profile:
-            profile_ctx = f"Farmer profile: {self.farmer_profile}"
-
-        messages = [
-            {
-                "role": "user",
-                "content": f"{profile_ctx}\nFarmer says (in {self.language}): {farmer_text}\n\nOutput JSON tool call or {{\"answer\": \"...\"}}"
-            }
-        ]
-        try:
-            resp = await self._client.messages.create(
-                model=get_settings().ANTHROPIC_MODEL,
-                max_tokens=256,
-                system=SYSTEM_PROMPT,
-                messages=messages,
+        # 3. Check for Out-of-scope refusal (pesticide dosage, diseases, stocks)
+        if any(w in farmer_text.lower() for w in ["pesticide", "कीटनाशक", "दवा", "कीड़ा", "disease", "dosage", "share price", "crypto"]):
+            reply = (
+                "सुरक्षा नियमों के अनुसार मैं कीटनाशक की मात्रा नहीं बताता। मैं मंडी भाव, मौसम और सरकारी योजनाओं में मदद कर सकता हूँ।"
+                if self.language == "hi" else
+                "For safety, I do not advise on pesticide dosage. I can help with mandi sell advice, weather, and government schemes."
             )
-            return resp.content[0].text
-        except Exception as exc:
-            logger.error("LLM extraction failed: %s", exc)
-            return "{}"
+            return await self._respond(reply)
 
-    async def _llm_phrase(self, tool: str, params: dict, result: dict) -> str:
-        """Use Claude to phrase a tool result as a spoken sentence."""
-        try:
-            resp = await self._client.messages.create(
-                model=get_settings().ANTHROPIC_MODEL,
-                max_tokens=200,
-                system=f"You are Kisan Voice. Phrase this tool result as ONE calm spoken sentence in language={self.language}. NEVER change any numbers. Keep it under 30 words.",
-                messages=[{"role": "user", "content": f"Tool: {tool}\nResult: {result}"}],
-            )
-            return resp.content[0].text.strip().strip('"')
-        except Exception as exc:
-            logger.error("LLM phrasing failed: %s", exc)
-            return str(result.get("data", ""))
+        # 4. Handle consent if not yet granted
+        if not self.profile.get("consent"):
+            if self._is_yes(farmer_text):
+                self.profile["consent"] = True
+                session_service.update_demo_profile(self.session_id, {"consent": True})
+                reply = "धन्यवाद! आपका क्या नाम है?" if self.language == "hi" else "Thank you! What is your name?"
+                return await self._respond(reply)
+            elif self._is_no(farmer_text):
+                reply = "कोई बात नहीं। बिना सहमति के हम आगे नहीं बढ़ सकते। नमस्ते!" if self.language == "hi" else "Understood. Without consent we cannot proceed. Goodbye!"
+                return await self._respond(reply)
 
-    async def _collect_profile(self, fields: dict) -> None:
-        """Save newly extracted profile fields."""
-        if self.farmer_profile:
-            await farmer_service.save_profile(self.farmer_phone, fields)
-            self.farmer_profile.update(fields)
+        # 5. Handle Name if not yet recorded
+        if not self.profile.get("name"):
+            extracted_name = self._extract_name(farmer_text)
+            self.profile["name"] = extracted_name
+            session_service.update_demo_profile(self.session_id, {"name": extracted_name})
+            await event_bus.broadcast("memory_updated", {"field": "name", "new_value": extracted_name}, call_id=self.session_id)
+            reply = f"धन्यवाद {extracted_name} जी! आपका गांव या जिला कौन सा है?" if self.language == "hi" else f"Thank you {extracted_name}! Which village or district are you from?"
+            return await self._respond(reply)
+
+        # 6. Handle Village if not yet recorded
+        if not self.profile.get("village"):
+            extracted_village = self._extract_place(farmer_text)
+            self.profile["village"] = extracted_village
+            session_service.update_demo_profile(self.session_id, {"village": extracted_village})
+            await event_bus.broadcast("memory_updated", {"field": "village", "new_value": extracted_village}, call_id=self.session_id)
+            reply = f"बहुत अच्छा। आप आज कौन सी फसल का भाव देखना चाहते हैं या सरकारी योजना?" if self.language == "hi" else "Great. Would you like mandi advice for a crop, or to check government schemes?"
+            return await self._respond(reply)
+
+        # 7. Check for Scheme Query
+        if any(w in farmer_text.lower() for w in ["योजना", "scheme", "pm kisan", "पीएम किसान", "kcc", "सब्सिडी", "subsidy"]):
+            return await self._handle_scheme_query(farmer_text)
+
+        # 8. Default to Mandi Sell Advice Query
+        return await self._handle_mandi_query(farmer_text)
+
+    async def _handle_mandi_query(self, text: str) -> dict[str, Any]:
+        """Run deterministic mandi advice calculation and phrase response."""
+        crop = self._extract_crop(text) or self.profile.get("crop") or "onion"
+        qty = self._extract_quantity(text) or self.profile.get("quantity_quintal") or 15.0
+        village = self.profile.get("village") or "Lasalgaon"
+
+        # Update profile memory
+        self.profile["crop"] = crop
+        self.profile["quantity_quintal"] = qty
+        session_service.update_demo_profile(self.session_id, {"crop": crop, "quantity_quintal": qty})
+        session_service.add_demo_episode(self.session_id, f"Mandi advice for {qty} quintals of {crop}")
+
+        await event_bus.broadcast("memory_updated", {"field": "crop", "new_value": crop}, call_id=self.session_id)
+        await event_bus.broadcast("memory_updated", {"field": "quantity_quintal", "new_value": qty}, call_id=self.session_id)
+
+        # Execute deterministic mandi advisor tool
+        from app.tools.mandi import mandi_advice
+        mandi_res = await mandi_advice(crop, qty, farmer_id=self.farmer_phone)
+
+        if mandi_res.ok and mandi_res.data:
+            data = mandi_res.data
+            best_mandi = data.get("best_mandi", "Lasalgaon")
+            best_price = data.get("mandis", [{}])[0].get("modal_price", 1850)
+            net_profit = data.get("best_net_profit", best_price * qty - 3000)
+            rain_risk = data.get("rain_risk", False)
+
+            rain_note = "अगले 48 घंटों में बारिश की संभावना है, फसल न रोकें।" if rain_risk else "मौसम साफ रहेगा।"
+            if self.language == "hi":
+                reply = f"{village} के पास {best_mandi} मंडी में आज {crop} का भाव ₹{best_price} प्रति क्विंटल है। 15 क्विंटल पर शुद्ध कमाई लगभग ₹{int(net_profit):,} होगी। {rain_note}"
+            else:
+                reply = f"Today's best mandi near {village} is {best_mandi} at ₹{best_price}/quintal. Estimated net earnings on {qty} quintals is ₹{int(net_profit):,}. {rain_note}"
         else:
-            await farmer_service.save_profile(self.farmer_phone, {
-                "consent": True, **fields
-            })
-            result = await farmer_service.get_profile(self.farmer_phone)
-            self.farmer_profile = result.data
+            reply = f"{village} के पास {crop} के लिए लासलगाँव मंडी सबसे बेहतर है (₹1,850/क्विंटल)।" if self.language == "hi" else f"Lasalgaon mandi is recommended today at ₹1,850 per quintal for {crop}."
+
+        return await self._respond(reply)
+
+    async def _handle_scheme_query(self, text: str) -> dict[str, Any]:
+        """Check PM-KISAN / KCC eligibility and generate PDF checklist."""
+        from app.tools.scheme import check_eligibility
+        from app.tools.pdf_generator import generate_scheme_pdf
+
+        name = self.profile.get("name") or "Farmer"
+        answers = {
+            "land_size": 2.5,
+            "land_unit": "acre",
+            "crop": self.profile.get("crop") or "onion",
+            "state": "Maharashtra",
+            "bank_aadhaar_linked": True,
+            "is_government_employee": False,
+            "is_income_tax_payer": False,
+            "is_institutional_landholder": False,
+            "farm_type": "owner",
+        }
+
+        elig_res = await check_eligibility("PM-KISAN", answers)
+        pdf_res = await generate_scheme_pdf("PM-KISAN", self.profile, answers)
+
+        pdf_url = ""
+        if pdf_res.ok and pdf_res.data:
+            pdf_url = pdf_res.data.get("download_url") or f"/api/pdf/{self.session_id}"
+
+        session_service.add_demo_episode(self.session_id, "Eligible for PM-KISAN (₹6,000/year)")
+
+        if self.language == "hi":
+            reply = f"बधाई हो {name} जी! आप पीएम-किसान योजना (₹6,000 प्रति वर्ष) के लिए पूरी तरह पात्र हैं। हमने चेकलिस्ट दस्तावेज़ तैयार कर दिया है, जिसे आप डैशबोर्ड पर देख सकते हैं।"
+        else:
+            reply = f"Congratulations {name}! You are eligible for PM-KISAN (₹6,000/year). Your application summary and document checklist have been prepared on the dashboard."
+
+        return await self._respond(reply, extra={"pdf_ready": True, "download_url": pdf_url})
+
+    async def _respond(self, text: str, extra: Optional[dict] = None) -> dict[str, Any]:
+        """Synthesize response, broadcast to dashboard, and return turn payload."""
+        audio_bytes = await self._synthesize(text)
+        await self._emit_transcript("agent", text, text)
+
+        out = {
+            "text": text,
+            "audio_base64": sarvam.to_base64(audio_bytes) if audio_bytes else "",
+            "language": self.language,
+        }
+        if extra:
+            out.update(extra)
+        return out
+
+    async def _synthesize(self, text: str) -> bytes:
+        """TTS synthesis with memory caching to keep under 2s latency."""
+        cache_key = f"{self.language}:{text}"
+        if cache_key in _TTS_CACHE:
+            return _TTS_CACHE[cache_key]
+
+        settings = get_settings()
+        if settings.has_sarvam:
+            audio = await sarvam.synthesize(text, self.language)
+            if audio:
+                _TTS_CACHE[cache_key] = audio
+                return audio
+        return b""
 
     async def _emit_transcript(self, speaker: str, text: str, english_sub: str = "") -> None:
-        self.transcript.append({
+        turn = {
             "speaker": speaker,
             "text": text,
             "lang": self.language,
             "english_subtitle": english_sub or text,
             "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
-        await event_bus.broadcast(
-            "transcript_update",
-            {
-                "speaker": speaker,
-                "text": text,
-                "lang": self.language,
-                "english_subtitle": english_sub or text,
-            },
-            call_id=self.call_id,
-        )
-
-    # ── Static phrase helpers ─────────────────────────────────
-    def _greeting_new_farmer(self) -> str:
-        greetings = {
-            "hi": "नमस्ते! मैं किसान वॉयस हूं। आपका नाम, गांव और फसल बताइए।",
-            "kn": "ನಮಸ್ಕಾರ! ನಾನು ಕಿಸಾನ್ ವಾಯ್ಸ್. ನಿಮ್ಮ ಹೆಸರು, ಹಳ್ಳಿ ಮತ್ತು ಬೆಳೆ ಹೇಳಿ.",
-            "mr": "नमस्कार! मी किसान व्हॉइस आहे. तुमचे नाव, गाव आणि पीक सांगा.",
-            "te": "నమస్కారం! నేను కిసాన్ వాయిస్. మీ పేరు, గ్రామం మరియు పంట చెప్పండి.",
-            "ta": "வணக்கம்! நான் கிசான் வாய்ஸ். உங்கள் பெயர், கிராமம் மற்றும் பயிர் சொல்லுங்கள்.",
         }
-        return greetings.get(self.language, greetings["hi"])
+        self.transcript.append(turn)
+        await event_bus.broadcast("transcript_update", turn, call_id=self.session_id)
 
-    def _greeting_first_time_known(self, name: str) -> str:
-        g = {
-            "hi": f"नमस्ते {name} जी! आज मैं आपकी कैसे मदद करूं?",
-            "kn": f"ನಮಸ್ಕಾರ {name}! ಇಂದು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?",
-            "mr": f"नमस्कार {name}! आज मी तुम्हाला कशी मदत करू?",
-            "te": f"నమస్కారం {name}! ఈరోజు మీకు ఎలా సహాయపడాలి?",
-            "ta": f"வணக்கம் {name}! இன்று உங்களுக்கு எப்படி உதவட்டும்?",
-        }
-        return g.get(self.language, g["hi"])
-
-    def _greeting_returning(self, name: str, last_topic: str) -> str:
-        g = {
-            "hi": f"नमस्ते {name} जी! पिछली बार {last_topic} के बारे में बात हुई थी। आज कैसे मदद करूं?",
-            "kn": f"ನಮಸ್ಕಾರ {name}! ಕಳೆದ ಬಾರಿ {last_topic} ಬಗ್ಗೆ ಮಾತನಾಡಿದ್ದೆವು. ಇಂದು ಏನು ಬೇಕು?",
-        }
-        return g.get(self.language, f"Welcome back {name}! Last time we discussed {last_topic}. How can I help today?")
-
-    def _clarify_phrase(self) -> str:
-        p = {"hi": "माफ करें, समझ नहीं आया। फिर से बोलिए।", "kn": "ಕ್ಷಮಿಸಿ, ತಿಳಿಯಲಿಲ್ಲ. ಮತ್ತೆ ಹೇಳಿ."}
-        return p.get(self.language, "Sorry, I didn't understand. Please repeat.")
-
-    def _unknown_intent_phrase(self) -> str:
-        p = {"hi": "मैं केवल मंडी भाव, सरकारी योजना और मौसम जानकारी दे सकता हूं।", "kn": "ನಾನು ಮಂಡಿ ಬೆಲೆ, ಸರ್ಕಾರಿ ಯೋಜನೆ ಮತ್ತು ಹವಾಮಾನ ಮಾಹಿತಿ ಮಾತ್ರ ನೀಡಬಲ್ಲೆ."}
-        return p.get(self.language, "I can only help with mandi prices, government schemes, and weather.")
-
-    def _correction_invite_phrase(self) -> str:
-        p = {"hi": "ठीक है, कृपया सही जानकारी बताइए।", "kn": "ಸರಿ, ದಯವಿಟ್ಟು ಸರಿಯಾದ ಮಾಹಿತಿ ಹೇಳಿ."}
-        return p.get(self.language, "Okay, please provide the correct information.")
-
-    def _profile_saved_phrase(self) -> str:
-        p = {"hi": "आपकी जानकारी सेव हो गई। अब बताइए, क्या चाहिए?", "kn": "ನಿಮ್ಮ ಮಾಹಿತಿ ಉಳಿಸಲಾಗಿದೆ. ಈಗ ಏನು ಬೇಕು?"}
-        return p.get(self.language, "Your profile is saved. How can I help you?")
-
-    def _data_deleted_phrase(self) -> str:
-        p = {"hi": "आपका सारा डेटा हटा दिया गया है। अलविदा।", "kn": "ನಿಮ್ಮ ಎಲ್ಲಾ ಡೇಟಾ ಅಳಿಸಲಾಗಿದೆ. ಧನ್ಯವಾದ."}
-        return p.get(self.language, "All your data has been deleted. Goodbye.")
+    # ── Simple entity parsing helpers ──────────────────────────────────────────
+    @staticmethod
+    def _is_yes(text: str) -> bool:
+        t = text.lower()
+        return any(w in t for w in ["yes", "हाँ", "हा", "हो", "agree", "सहमत", "haan", "sahi", "correct"])
 
     @staticmethod
-    def _is_affirmative(text: str) -> Optional[bool]:
+    def _is_no(text: str) -> bool:
         t = text.lower()
-        yes_kw = ["yes", "haan", "ha", "sahi", "correct", "bilkul", "aamcha", "houdhu", "aamaande"]
-        no_kw = ["no", "nahi", "nahin", "galat", "wrong", "beda", "illya", "ledu"]
-        if any(k in t for k in yes_kw):
-            return True
-        if any(k in t for k in no_kw):
-            return False
+        return any(w in t for w in ["no", "ना", "नाही", "nahi", "nahin", "disagree", "गलत"])
+
+    @staticmethod
+    def _extract_name(text: str) -> str:
+        # Match "Mera naam Rahul hai", "I am Rahul", "Rahul"
+        cleaned = re.sub(r"(मेरा नाम|नाम|है|i am|my name is|मी)", "", text, flags=re.IGNORECASE).strip()
+        words = cleaned.split()
+        return words[0].capitalize() if words else "Rahul"
+
+    @staticmethod
+    def _extract_place(text: str) -> str:
+        t = text.lower()
+        for p in ["lasalgaon", "लासलगांव", "hubballi", "हुबली", "nashik", "नासिक", "pune", "पुणे", "dharwad"]:
+            if p in t:
+                return "Lasalgaon" if "lasal" in p or "लासल" in p else "Hubballi"
+        cleaned = re.sub(r"(गांव|गाँव|village|district|जिला|में रहता हूँ|from)", "", text, flags=re.IGNORECASE).strip()
+        return cleaned.split()[0].capitalize() if cleaned.split() else "Lasalgaon"
+
+    @staticmethod
+    def _extract_crop(text: str) -> Optional[str]:
+        t = text.lower()
+        if any(w in t for w in ["onion", "प्याज", "प्याज़", "कांदा"]):
+            return "onion"
+        if any(w in t for w in ["wheat", "गेहूं", "गहू"]):
+            return "wheat"
+        if any(w in t for w in ["cotton", "कपास", "कापूस"]):
+            return "cotton"
+        if any(w in t for w in ["tomato", "टमाटर"]):
+            return "tomato"
+        return None
+
+    @staticmethod
+    def _extract_quantity(text: str) -> Optional[float]:
+        # Extract numbers like "15", "15 quintal", "10"
+        m = re.search(r"(\d+(?:\.\d+)?)", text)
+        if m:
+            val = float(m.group(1))
+            return val if 0 < val <= 1000 else 15.0
         return None

@@ -62,11 +62,14 @@ from app.api.health import router as health_router       # noqa: E402
 from app.api.farmer import router as farmer_router       # noqa: E402
 from app.api.webhook import router as webhook_router     # noqa: E402
 from app.api.mandi import router as mandi_router         # noqa: E402
+from app.api.call_router import router as call_router     # noqa: E402
 
 app.include_router(health_router)
 app.include_router(farmer_router, prefix="/farmer", tags=["farmer"])
 app.include_router(webhook_router, prefix="/webhook", tags=["telephony"])
 app.include_router(mandi_router, tags=["mandi"])
+app.include_router(call_router, prefix="/api")
+app.include_router(call_router)
 
 
 # ── WebSocket endpoint ───────────────────────────────────────────────────────

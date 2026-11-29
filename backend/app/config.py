@@ -19,15 +19,27 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # ── App ──────────────────────────────────────────────────
+    # ── App & Demo Mode ──────────────────────────────────────
     APP_ENV: Literal["development", "staging", "production"] = "development"
     APP_PORT: int = 8000
-    APP_VERSION: str = "0.1.0"
+    APP_HOST: str = "0.0.0.0"
+    APP_VERSION: str = "1.0.0"
     FRONTEND_URL: AnyHttpUrl = "http://localhost:3000"  # type: ignore[assignment]
+    PUBLIC_BASE_URL: str = "http://localhost:8000"
+
+    DEMO_MODE: bool = True
+    TELEPHONY_ENABLED: bool = False
+    VOICE_MODE: Literal["sarvam", "browser"] = "sarvam"
+    WHATSAPP_PROVIDER: Literal["dashboard", "meta", "none"] = "dashboard"
+    DEMO_DATA: bool = True
 
     # ── Supabase ─────────────────────────────────────────────
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""       # service_role key for server-side access
+
+    # ── LLM (Groq) ───────────────────────────────────────────
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
 
     # ── Sarvam AI (STT / TTS) ────────────────────────────────
     SARVAM_API_KEY: str = ""
@@ -40,17 +52,14 @@ class Settings(BaseSettings):
     BHASHINI_API_KEY: str = ""
     BHASHINI_PIPELINE_ID: str = ""
 
-    # ── Anthropic (LLM — extraction + phrasing only) ─────────
-    ANTHROPIC_API_KEY: str = ""
-    ANTHROPIC_MODEL: str = "claude-3-5-haiku-20241022"
-
-    # ── Telephony (Exotel) ───────────────────────────────────
+    # ── Telephony (Exotel / Plivo — Optional / Disabled in Demo) ──
     EXOTEL_SID: str = ""
     EXOTEL_TOKEN: str = ""
     EXOTEL_CALLER_ID: str = ""
     EXOTEL_API_URL: str = "https://api.exotel.com/v1/Accounts"
     PLIVO_AUTH_ID: str = ""
     PLIVO_AUTH_TOKEN: str = ""
+    PLIVO_CALLER_ID: str = "+918041234567"
 
     # ── WhatsApp Business API ────────────────────────────────
     WHATSAPP_API_URL: str = ""
@@ -59,13 +68,13 @@ class Settings(BaseSettings):
 
     # ── Agmarknet / data.gov.in ──────────────────────────────
     DATA_GOV_API_KEY: str = ""
-    DATA_GOV_RESOURCE_ID: str = "9ef84268-d588-465a-a308-a864a43d0070"  # Agmarknet resource
+    DATA_GOV_RESOURCE_ID: str = "9ef84268-d588-465a-a308-a864a43d0070"
 
     # ── Open-Meteo ───────────────────────────────────────────
     OPEN_METEO_URL: str = "https://api.open-meteo.com/v1/forecast"
 
     # ── PDF ──────────────────────────────────────────────────
-    PDF_OUTPUT_DIR: str = "/tmp/kisan_pdfs"
+    PDF_OUTPUT_DIR: str = "d:/rrc/backend/pdfs"
 
     # ── Transport cost assumptions (₹/quintal) ───────────────
     TRANSPORT_COST_NEAR_INR: float = 200.0   # ≤ 50 km
@@ -83,21 +92,28 @@ class Settings(BaseSettings):
 
     @property
     def has_sarvam(self) -> bool:
-        return bool(self.SARVAM_API_KEY)
+        return bool(self.SARVAM_API_KEY and self.VOICE_MODE == "sarvam")
+
+    @property
+    def has_groq(self) -> bool:
+        return bool(self.GROQ_API_KEY)
 
     @property
     def has_supabase(self) -> bool:
-        return bool(self.SUPABASE_URL and self.SUPABASE_KEY)
+        return bool(self.SUPABASE_URL and self.SUPABASE_KEY and not self.SUPABASE_URL.startswith("https://your-project"))
 
     @property
-    def has_anthropic(self) -> bool:
-        return bool(self.ANTHROPIC_API_KEY)
+    def has_plivo(self) -> bool:
+        return bool(self.TELEPHONY_ENABLED and self.PLIVO_AUTH_ID and self.PLIVO_AUTH_TOKEN)
+
+    @property
+    def has_exotel(self) -> bool:
+        return bool(self.TELEPHONY_ENABLED and self.EXOTEL_SID and self.EXOTEL_TOKEN)
 
     @field_validator("SUPABASE_URL", "SUPABASE_KEY", mode="before")
     @classmethod
     def warn_if_empty(cls, v: str) -> str:
-        # Allow empty during local dev; will fail at runtime when used
-        return v
+        return v or ""
 
 
 @lru_cache(maxsize=1)

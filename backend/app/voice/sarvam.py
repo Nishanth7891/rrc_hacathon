@@ -20,10 +20,16 @@ LANG_MAP = {
     "mr": "mr-IN",
     "te": "te-IN",
     "ta": "ta-IN",
+    "en": "en-IN",
 }
 
 
-async def transcribe(audio_bytes: bytes, language: str = "hi") -> str:
+def to_base64(data: bytes) -> str:
+    """Encode raw bytes to a base64 string."""
+    return base64.b64encode(data).decode("utf-8") if data else ""
+
+
+async def transcribe(audio_bytes: bytes, language: str = "hi", mime_type: str = "audio/wav") -> str:
     """
     Transcribe audio bytes to text using Sarvam AI STT.
     Falls back to Bhashini if Sarvam fails.
@@ -34,7 +40,7 @@ async def transcribe(audio_bytes: bytes, language: str = "hi") -> str:
 
     if settings.has_sarvam:
         try:
-            return await _sarvam_stt(audio_bytes, lang_code, settings.SARVAM_API_KEY)
+            return await _sarvam_stt(audio_bytes, lang_code, settings.SARVAM_API_KEY, mime_type)
         except Exception as exc:
             logger.warning("Sarvam STT failed (%s), trying Bhashini", exc)
 
@@ -95,12 +101,14 @@ async def translate_to_english(text: str, source_language: str = "hi") -> str:
 
 # ── Private helpers ──────────────────────────────────────────────────────────
 
-async def _sarvam_stt(audio_bytes: bytes, lang_code: str, api_key: str) -> str:
+async def _sarvam_stt(audio_bytes: bytes, lang_code: str, api_key: str, mime_type: str = "audio/wav") -> str:
+    ext = "webm" if "webm" in mime_type else "mp4" if "mp4" in mime_type else "wav"
+    filename = f"audio.{ext}"
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
             "https://api.sarvam.ai/speech-to-text",
             headers={"api-subscription-key": api_key},
-            files={"file": ("audio.wav", audio_bytes, "audio/wav")},
+            files={"file": (filename, audio_bytes, mime_type)},
             data={"language_code": lang_code, "model": "saarika:v2"},
         )
         resp.raise_for_status()

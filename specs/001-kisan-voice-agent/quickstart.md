@@ -9,7 +9,7 @@
 - Docker + docker-compose
 - Supabase project (URL + key)
 - Sarvam AI API key
-- Anthropic API key
+- Groq API key
 
 ## 1. Clone & Setup
 

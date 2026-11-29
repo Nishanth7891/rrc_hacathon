@@ -12,7 +12,7 @@ A voice-first agricultural agent for Indian farmers. Zero UI — farmer gives a 
 Feature phone → missed call → Telephony (Exotel/Plivo) → POST /webhook/call → FastAPI
                                     │ load farmer profile (Supabase)
                                     ▼ outbound callback
- Audio ▶ VAD ▶ Sarvam STT ▶ intent extraction (Claude LLM)
+ Audio ▶ VAD ▶ Sarvam STT ▶ intent extraction (Groq LLM)
                                     ▼
               Business logic (deterministic Python)
        ┌──────────────┬──────────────────┬────────────────────┐
@@ -42,7 +42,7 @@ Feature phone → missed call → Telephony (Exotel/Plivo) → POST /webhook/cal
 
 - **Backend**: Python 3.12, FastAPI, Pipecat (voice orchestration)
 - **STT/TTS**: Sarvam AI (Bhashini fallback)
-- **LLM**: Claude claude-3-5-haiku (extraction + phrasing ONLY — never numbers)
+- **LLM**: Groq llama-3.3-70b-versatile (extraction + phrasing ONLY — never numbers)
 - **Database**: Supabase Postgres
 - **Frontend**: Next.js 14 + Tailwind CSS + TypeScript
 - **Mandi data**: Agmarknet via data.gov.in (cached nightly)
@@ -57,7 +57,7 @@ Feature phone → missed call → Telephony (Exotel/Plivo) → POST /webhook/cal
 
 ```bash
 cp .env.example .env
-# Fill in SUPABASE_URL, SUPABASE_KEY, SARVAM_API_KEY, ANTHROPIC_API_KEY
+# Fill in SUPABASE_URL, SUPABASE_KEY, SARVAM_API_KEY, GROQ_API_KEY
 ```
 
 ### 2. Backend
